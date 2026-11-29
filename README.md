@@ -46,6 +46,12 @@ En desarrollo.
 - [x] Panel encima del juego, barra de arriba, tarjetas y animaciones de abrir y cerrar
 - [x] Procesador, tarjeta gráfica, memoria y temperaturas reales
 - [x] Volumen por app y silenciar el micrófono (PipeWire)
+- [x] Queda abierta en segundo plano: `barra.py --fondo` al iniciar sesión y `barra.py` muestra u oculta
+- [x] No se cierra si falta un programa (pactl, wpctl, xdg-open…); la tarjeta gráfica se lee en otro hilo
+  y solo con la barra abierta; el volumen se aplica 80 ms después de soltar
+- [x] Capturas con grim (Wayfire, Sway) o spectacle (KDE)
+- [ ] Capa de Wayland (layer-shell) para quedar sobre juegos en pantalla completa en wlroots
+  (`BARRA_LAYER_SHELL=1`, experimental: falta probarlo en Wayfire)
 - [ ] FPS reales con MangoHud
 - [ ] Últimos 30 s y grabar con gpu-screen-recorder
 - [ ] Atajo Super + G y contador fijo en la esquina
@@ -54,7 +60,16 @@ En desarrollo.
 
 ```
 BARRA_PRUEBA=1 python3 barra.py      # con datos de ejemplo
-python3 barra.py                     # con los datos reales del PC
+python3 barra.py --fondo             # arrancar escondida (al iniciar sesión)
+python3 barra.py                     # mostrar u ocultar (para el atajo Super + G)
+```
+
+Atajo en Wayfire (`~/.config/wayfire.ini`):
+
+```ini
+[command]
+binding_barra = <super> KEY_G
+command_barra = python3 /ruta/a/barra.py
 ```
 
 Necesita Python 3 y PyQt6 (`sudo pacman -S python-pyqt6 qt6-svg`).

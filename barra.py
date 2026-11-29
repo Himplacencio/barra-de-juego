@@ -7,6 +7,11 @@ Se abre con Super + G encima del juego: oscurece la pantalla y muestra
   - Audio: volumen del juego, Discord, música y micrófono (PipeWire)
 Esc o Super + G la cierran. Alt + M silencia el micrófono.
 
+Queda abierta en segundo plano y Super + G solo la muestra u oculta (abre al tiro):
+  barra.py --fondo    arranca escondida (para el inicio de sesión)
+  barra.py            muestra u oculta la barra (si no estaba abierta, la abre)
+En Wayland con wlroots (Wayfire, Sway…) BARRA_LAYER_SHELL=1 la pone como capa (layer-shell, con LayerShellQt).
+
 Pruebas: BARRA_PRUEBA=1 usa datos de ejemplo; BARRA_FOTO=archivo.png guarda una captura y sale;
 BARRA_FONDO=imagen pone una imagen detrás (para las fotos).
 Licencia: GPL-3.0 (ver LICENSE). Íconos: Lucide (ISC).
@@ -18,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -25,6 +31,7 @@ from PyQt6.QtCore import (QByteArray, QEasingCurve, QPoint, QPointF, QPropertyAn
                           QVariantAnimation)
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtSvg import QSvgRenderer
+from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from PyQt6.QtWidgets import (QApplication, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton, QSlider,
                              QVBoxLayout, QWidget)
 
@@ -119,6 +126,17 @@ class Cuadro(QLabel):
         self.setStyleSheet(f"background: {fondo}; border-radius: {self.radio}px;")
 
 
+# ---------------------------------------------------------------- programas externos
+def correr(args):
+    """Lanza un programa sin esperar. Si no está instalado, no pasa nada (la barra no se cierra)."""
+    if PRUEBA:
+        return None
+    try:
+        return subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+
+
 # ---------------------------------------------------------------- datos del PC
 def leer(f):
     try:
@@ -128,10 +146,20 @@ def leer(f):
 
 
 class Medidor:
-    """Lee el uso de CPU, GPU, memoria y temperaturas (sin programas extra)."""
+    """Lee el uso de CPU, GPU, memoria y temperaturas (sin programas extra).
+    La tarjeta gráfica se lee en otro hilo (nvidia-smi puede tardar) y solo mientras la barra se ve."""
 
     def __init__(self):
         self.cpu_antes = self._cpu_tiempos()
+        self.gpu_ultimo = (None, None)
+        self.activo = threading.Event()
+        threading.Thread(target=self._hilo_gpu, daemon=True).start()
+
+    def _hilo_gpu(self):
+        while True:
+            self.activo.wait()
+            self.gpu_ultimo = self.gpu()
+            time.sleep(1.0)
 
     @staticmethod
     def _cpu_tiempos():
@@ -207,7 +235,7 @@ def apps_sonando():
 
 def poner_volumen(idx, valor):
     if not PRUEBA and idx is not None:
-        subprocess.Popen(["pactl", "set-sink-input-volume", str(idx), f"{valor}%"])
+        correr(["pactl", "set-sink-input-volume", str(idx), f"{valor}%"])
 
 
 def microfono():
@@ -401,7 +429,7 @@ class Barra(QWidget):
         fila.addWidget(pest)
 
         der, h = pastilla()
-        self.mic = QPushButton(" Micrófono"); self.mic.setObjectName("pestana"); self.mic.setCheckable(True)
+        self.mic = QPushButton("\u2002Micrófono"); self.mic.setObjectName("pestana"); self.mic.setCheckable(True)
         self.mic.setIconSize(QSize(22, 22)); self.mic.setCursor(Qt.CursorShape.PointingHandCursor)
         self.mic.toggled.connect(self.silenciar_mic); h.addWidget(self.mic)
         self.reloj = QLabel(); self.reloj.setObjectName("hora"); h.addWidget(self.reloj)
@@ -457,8 +485,10 @@ class Barra(QWidget):
             s = QSlider(Qt.Orientation.Horizontal); s.setRange(0, 100); h.addWidget(s, 1)
             n = QLabel("—"); n.setObjectName("cifra2"); n.setFixedWidth(44)
             n.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter); h.addWidget(n)
+            espera = QTimer(self); espera.setSingleShot(True); espera.setInterval(80)   # no lanzar un proceso por cada píxel
+            espera.timeout.connect(lambda k=nombre: self.aplicar_volumen(k))
             s.valueChanged.connect(lambda val, k=nombre: self.volumen(k, val))
-            self.canales[nombre] = {"slider": s, "num": n, "cuadro": cuadro, "id": None}
+            self.canales[nombre] = {"slider": s, "num": n, "cuadro": cuadro, "id": None, "espera": espera}
             if i:
                 v.addSpacing(16)
             v.addLayout(h)
@@ -467,16 +497,19 @@ class Barra(QWidget):
             t.setParent(self)
 
         # ---- ayuda abajo
-        self.ayuda = QLabel(self); self.ayuda.setObjectName("ayuda"); self.ayuda.setTextFormat(Qt.TextFormat.RichText)
-        chip = f"<span style='background:{C['panel2']}; color:{C['fg']};'>&nbsp;{{}}&nbsp;</span>"
-        self.ayuda.setText(f"{chip.format('Esc')}&nbsp; o &nbsp;{chip.format('Super G')}&nbsp; para cerrar")
+        self.ayuda = QWidget(self); fila_ayuda = QHBoxLayout(self.ayuda); fila_ayuda.setContentsMargins(0, 0, 0, 0)
+        fila_ayuda.setSpacing(10)
+        for texto, es_tecla in (("Esc", True), ("o", False), ("Super G", True), ("para cerrar", False)):
+            l = QLabel(texto); l.setObjectName("ayuda")
+            if es_tecla:
+                l.setStyleSheet(f"background: {C['panel2']}; color: {C['fg']}; border-radius: 8px; padding: 4px 10px;")
+            fila_ayuda.addWidget(l)
 
         self.actualizar_audio()
-        self.timer = QTimer(self); self.timer.timeout.connect(self.actualizar); self.timer.start(600)
-        self.actualizar()
+        self.timer = QTimer(self); self.timer.timeout.connect(self.actualizar)
 
     def boton_pestana(self, texto, ic, on):
-        b = QPushButton(" " + texto); b.setObjectName("pestana"); b.setCheckable(True); b.setChecked(on)
+        b = QPushButton("\u2002" + texto); b.setObjectName("pestana"); b.setCheckable(True); b.setChecked(on)   # \u2002: ~9 px entre ícono y texto
         b.setIconSize(QSize(22, 22)); b.setCursor(Qt.CursorShape.PointingHandCursor)
         pintar = lambda s, b=b, ic=ic: b.setIcon(icono(ic, C["acc_ink"] if s else C["muted"], 22))
         b.toggled.connect(pintar); pintar(on)
@@ -505,7 +538,7 @@ class Barra(QWidget):
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key.Key_Escape:
-            self.cerrar()
+            self.ocultar()
         elif e.key() == Qt.Key.Key_M and e.modifiers() & Qt.KeyboardModifier.AltModifier:
             self.mic.toggle()
 
@@ -563,7 +596,23 @@ class Barra(QWidget):
             self.animar(t, b"pos", t.pos(), t.pos() + QPoint(0, 40), 350, 70 * i, ENTRADA)
         self.animar(None, None, self.oscuro, 0.0, 400, 150, ENTRADA,
                     lambda v: (setattr(self, "oscuro", v), self.update()))
-        QTimer.singleShot(560, self.close)
+        QTimer.singleShot(560, lambda: self.ocultar(animado=False))
+
+    def mostrar(self):
+        self.cerrando = False
+        self.medidor.activo.set(); self.timer.start(600)
+        self.actualizar_audio(); self.actualizar()
+        self.showFullScreen(); self.raise_(); self.activateWindow()
+        QTimer.singleShot(0, self.abrir)
+
+    def ocultar(self, animado=True):
+        if animado and self.isVisible():
+            return self.cerrar()
+        self.medidor.activo.clear(); self.timer.stop()      # cerrada no gasta nada
+        self.hide()
+
+    def alternar(self):
+        self.ocultar() if self.isVisible() and not self.cerrando else self.mostrar()
 
     # -------- datos
     def actualizar(self):
@@ -572,7 +621,7 @@ class Barra(QWidget):
             cpu, t_cpu, (gu, gt), (usada, total) = 38, 62, (71, 68), (9.2, 16)
         else:
             cpu, t_cpu = self.medidor.cpu(), self.medidor.temperatura({"k10temp", "coretemp", "zenpower"})
-            (gu, gt), (usada, total) = self.medidor.gpu(), self.medidor.memoria()
+            (gu, gt), (usada, total) = self.medidor.gpu_ultimo, self.medidor.memoria()
         self.f_cpu.poner(cpu / 100, f"{cpu} %", t_cpu)
         self.f_gpu.poner((gu or 0) / 100, f"{gu} %" if gu is not None else "—", gt)
         self.f_ram.poner(usada / total, f"{usada:.1f} GB".replace(".", ","))
@@ -609,15 +658,19 @@ class Barra(QWidget):
             c["num"].setText(str(s.value()) if app else "—")
 
     def volumen(self, nombre, valor):
+        """El número cambia al instante; el volumen real se aplica 80 ms después de dejar de mover."""
         c = self.canales[nombre]
+        if not (nombre == "Micrófono" and self.mic.isChecked()):
+            c["num"].setText(str(valor))
+        c["espera"].start()
+
+    def aplicar_volumen(self, nombre):
+        c = self.canales[nombre]
+        valor = c["slider"].value()
         if nombre == "Micrófono":
-            if not PRUEBA:
-                subprocess.Popen(["wpctl", "set-volume", "@DEFAULT_AUDIO_SOURCE@", f"{valor / 100:.2f}"])
-            if not self.mic.isChecked():
-                c["num"].setText(str(valor))
-            return
-        c["num"].setText(str(valor))
-        poner_volumen(c["id"], valor)
+            correr(["wpctl", "set-volume", "@DEFAULT_AUDIO_SOURCE@", f"{valor / 100:.2f}"])
+        else:
+            poner_volumen(c["id"], valor)
 
     def pintar_mic(self, mudo):
         self.mic.setProperty("silencio", mudo)
@@ -632,37 +685,69 @@ class Barra(QWidget):
 
     def silenciar_mic(self, on):
         if not PRUEBA:
-            subprocess.Popen(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1" if on else "0"])
+            correr(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1" if on else "0"])
         self.pintar_mic(on)
 
     def capturar(self, que):
         """Siguiente paso: gpu-screen-recorder (últimos 30 s y grabar)."""
-        if que == "Captura" and not PRUEBA and shutil.which("spectacle"):
-            CARPETA_CAPTURAS.mkdir(parents=True, exist_ok=True)
-            destino = CARPETA_CAPTURAS / time.strftime("Captura %Y-%m-%d %H-%M-%S.png")
-            self.hide()
-            QTimer.singleShot(300, lambda: (subprocess.run(["spectacle", "-b", "-n", "-f", "-o", str(destino)]), self.show()))
+        if que != "Captura" or PRUEBA:
+            return
+        CARPETA_CAPTURAS.mkdir(parents=True, exist_ok=True)
+        destino = str(CARPETA_CAPTURAS / time.strftime("Captura %Y-%m-%d %H-%M-%S.png"))
+        if shutil.which("grim"):            # Wayfire, Sway y otros wlroots
+            cmd = ["grim", destino]
+        elif shutil.which("spectacle"):     # KDE Plasma
+            cmd = ["spectacle", "-b", "-n", "-f", "-o", destino]
+        else:
+            return
+        self.ocultar(animado=False)
+        QTimer.singleShot(300, lambda: correr(cmd))
 
     def abrir_carpeta(self):
         CARPETA_CLIPS.mkdir(parents=True, exist_ok=True)
-        subprocess.Popen(["xdg-open", str(CARPETA_CLIPS)])
+        correr(["xdg-open", str(CARPETA_CLIPS)])
+
+
+NOMBRE = f"barra-de-juego-{os.getuid()}"
 
 
 def main():
+    foto = os.environ.get("BARRA_FOTO")
+    if not foto:
+        # ¿ya hay una barra abierta en segundo plano? se le pide que se muestre u oculte y listo
+        aviso = QLocalSocket()
+        aviso.connectToServer(NOMBRE)
+        if aviso.waitForConnected(300):
+            aviso.write(b"fondo" if "--fondo" in sys.argv else b"toggle"); aviso.waitForBytesWritten(300)
+            return 0
+        if os.environ.get("BARRA_LAYER_SHELL") == "1" and os.environ.get("WAYLAND_DISPLAY"):
+            # experimental: la ventana como capa (layer-shell) para quedar sobre el juego en wlroots
+            os.environ.setdefault("QT_WAYLAND_SHELL_INTEGRATION", "layer-shell")
     app = QApplication(sys.argv)
     app.setApplicationName("Barra de juego")
+    app.setQuitOnLastWindowClosed(False)
     app.setStyleSheet(ESTILO)
     w = Barra()
-    if os.environ.get("BARRA_FOTO"):
-        w.resize(1920, 1080); w.show()
+    if foto:
+        w.resize(1920, 1080); w.medidor.activo.set(); w.show()
         for _ in range(49):
             w.actualizar()
         QTimer.singleShot(50, w.abrir)
-        QTimer.singleShot(int(os.environ.get("BARRA_ESPERA", "2500")),
-                          lambda: (w.grab().save(os.environ["BARRA_FOTO"]), app.quit()))
-    else:
-        w.showFullScreen()
-        QTimer.singleShot(0, w.abrir)
+        QTimer.singleShot(int(os.environ.get("BARRA_ESPERA", "2500")), lambda: (w.grab().save(foto), app.quit()))
+        return app.exec()
+    servidor = QLocalServer()
+    QLocalServer.removeServer(NOMBRE)
+    servidor.listen(NOMBRE)
+
+    def llega():
+        c = servidor.nextPendingConnection()
+        c.waitForReadyRead(300)
+        if bytes(c.readAll()) == b"toggle":
+            w.alternar()
+        c.disconnectFromServer()
+    servidor.newConnection.connect(llega)
+    if "--fondo" not in sys.argv:
+        w.mostrar()
     return app.exec()
 
 
