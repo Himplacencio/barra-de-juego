@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""Barra de juego (MoonOS y Quantum OS).
+"""Barra de juego (MoonOS y Quantum Linux) · diseño v3 de Quantum.
 
 Se abre con Super + G encima del juego: oscurece la pantalla y muestra
   - Rendimiento: FPS (MangoHud), procesador, tarjeta gráfica, memoria y temperaturas
-  - Capturas: últimos 30 s, captura de pantalla y grabar (gpu-screen-recorder)
+  - Capturas: últimos 30 s, captura de pantalla y grabar (gpu-screen-recorder) + últimas capturas
   - Audio: volumen del juego, Discord, música y micrófono (PipeWire)
-Esc o Super + G la cierran.
+Esc o Super + G la cierran. Alt + M silencia el micrófono.
 
-Pruebas: BARRA_PRUEBA=1 usa datos de ejemplo; BARRA_FOTO=archivo.png guarda una captura y sale.
-Licencia: GPL-3.0 (ver LICENSE).
+Pruebas: BARRA_PRUEBA=1 usa datos de ejemplo; BARRA_FOTO=archivo.png guarda una captura y sale;
+BARRA_FONDO=imagen pone una imagen detrás (para las fotos).
+Licencia: GPL-3.0 (ver LICENSE). Íconos: Lucide (ISC).
 """
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -19,40 +21,102 @@ import sys
 import time
 from pathlib import Path
 
-from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
-from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPainterPath, QPen
-from PyQt6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QSlider,
+from PyQt6.QtCore import (QByteArray, QEasingCurve, QPoint, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer,
+                          QVariantAnimation)
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PyQt6.QtSvg import QSvgRenderer
+from PyQt6.QtWidgets import (QApplication, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton, QSlider,
                              QVBoxLayout, QWidget)
 
 PRUEBA = os.environ.get("BARRA_PRUEBA") == "1"
+HOME = Path.home()
+CARPETA_CLIPS = HOME / "Videos" / "Clips"
+CARPETA_CAPTURAS = HOME / "Imágenes" / "Capturas"
 
-# ---------------------------------------------------------------- diseño (v3 de Quantum)
+# ---------------------------------------------------------------- diseño v3 (colores de Quantum)
 C = {
-    "fondo": "#0d0b17", "panel": "#15131f", "boton": "#1f1c2c", "linea": "#2a2638",
-    "texto": "#f1effa", "texto2": "#b3aec6", "apagado": "#7d7893",
-    "acento": "#c9b8ff", "sobre_acento": "#1a1430", "grabando": "#7fd3ff", "mic": "#ff8fb1",
+    "night": "#0c0b12", "panel": "#16151f", "panel2": "#1f1d2b", "panel3": "#292638", "line": "#2c2a3a",
+    "fg": "#f1f0f7", "fg2": "#d8d5e6", "muted": "#aaa6bd",
+    "acc": "#c3b1ff", "acc_ink": "#1a1530", "acc_soft": "rgba(195,177,255,36)",
+    "cele": "#a6dcff", "rosa": "#ffb3c6", "rosa_soft": "rgba(255,179,198,41)",
 }
+DISPLAY = "'Manrope', 'Inter', sans-serif"
+MONO = "'JetBrains Mono', 'DejaVu Sans Mono', monospace"
 ESTILO = f"""
-* {{ font-family: 'Inter', 'Noto Sans', sans-serif; color: {C['texto']}; }}
-QFrame#tarjeta {{ background: {C['panel']}; border: 1px solid {C['linea']}; border-radius: 22px; }}
-QFrame#barra {{ background: {C['panel']}; border: 1px solid {C['linea']}; border-radius: 20px; }}
-QLabel#titulo {{ font-family: 'Manrope', 'Inter', sans-serif; font-size: 22px; font-weight: 700; }}
-QLabel#etiqueta {{ font-size: 17px; font-weight: 600; color: {C['texto2']}; }}
-QLabel#cifra {{ font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 17px; color: {C['texto2']}; }}
-QLabel#fps {{ font-family: 'Manrope', 'Inter', sans-serif; font-size: 86px; font-weight: 800; }}
-QLabel#fpsu {{ font-size: 16px; font-weight: 700; color: {C['texto2']}; }}
-QLabel#ayuda {{ font-family: 'JetBrains Mono', monospace; font-size: 15px; color: {C['texto2']}; }}
-QPushButton#pestana {{ background: {C['boton']}; border: 0; border-radius: 12px; padding: 9px 16px; font-size: 16px; font-weight: 700; }}
-QPushButton#pestana:checked {{ background: {C['acento']}; color: {C['sobre_acento']}; }}
-QPushButton#mic:checked {{ background: #3a1f2b; color: {C['mic']}; }}
-QPushButton#accion {{ background: {C['boton']}; border: 0; border-radius: 18px; padding: 14px; font-size: 17px; font-weight: 700; }}
-QPushButton#accion:hover {{ background: #2a2640; }}
-QPushButton#accion:checked {{ background: {C['acento']}; color: {C['sobre_acento']}; }}
-QSlider::groove:horizontal {{ height: 6px; background: {C['linea']}; border-radius: 3px; }}
-QSlider::sub-page:horizontal {{ background: {C['acento']}; border-radius: 3px; }}
-QSlider::handle:horizontal {{ background: #ffffff; width: 18px; height: 18px; margin: -6px 0; border-radius: 9px; }}
-QProgressBar {{ background: {C['linea']}; border: 0; border-radius: 3px; }}
+* {{ font-family: 'Inter', 'Noto Sans', sans-serif; color: {C['fg']}; }}
+QFrame#pastilla {{ background: {C['panel']}; border-radius: 22px; }}
+QFrame#tarjeta {{ background: {C['panel']}; border-radius: 28px; }}
+QLabel#marca {{ font-family: {DISPLAY}; font-size: 20px; font-weight: 700; }}
+QLabel#juego {{ font-size: 15px; color: {C['muted']}; }}
+QLabel#titulo {{ font-family: {DISPLAY}; font-size: 22px; font-weight: 700; }}
+QLabel#etiqueta {{ font-size: 17.5px; font-weight: 600; color: {C['fg2']}; }}
+QLabel#canal {{ font-size: 17.5px; font-weight: 600; }}
+QLabel#cifra {{ font-family: {MONO}; font-size: 17px; font-weight: 500; }}
+QLabel#cifra2 {{ font-family: {MONO}; font-size: 17px; font-weight: 500; color: {C['muted']}; }}
+QLabel#hora {{ font-family: {MONO}; font-size: 17px; font-weight: 500; color: {C['fg2']}; padding: 0 10px; }}
+QLabel#fps {{ font-family: {DISPLAY}; font-size: 86px; font-weight: 800; }}
+QLabel#fpsu {{ font-size: 19px; font-weight: 600; color: {C['muted']}; padding-bottom: 12px; }}
+QLabel#grabando {{ font-size: 16px; font-weight: 500; color: {C['fg2']}; }}
+QLabel#ayuda {{ font-family: {MONO}; font-size: 17px; font-weight: 500; color: {C['fg2']}; }}
+QPushButton#pestana {{ background: transparent; border: 0; border-radius: 15px; height: 46px; padding: 0 18px;
+                       font-size: 17.5px; font-weight: 600; color: {C['muted']}; }}
+QPushButton#pestana:checked {{ background: {C['acc']}; color: {C['acc_ink']}; }}
+QPushButton#pestana[silencio="true"] {{ background: {C['rosa_soft']}; color: {C['rosa']}; }}
+QPushButton#icb, QPushButton#pin {{ background: transparent; border: 0; border-radius: 15px; }}
+QPushButton#pin {{ border-radius: 12px; }}
+QPushButton#pin:checked {{ background: {C['acc_soft']}; }}
+QPushButton#icb:hover, QPushButton#pin:hover {{ background: {C['panel2']}; }}
+QPushButton#carpeta {{ background: {C['panel2']}; border: 0; border-radius: 15px; height: 48px; padding: 0 16px;
+                       font-size: 16px; font-weight: 600; }}
+QSlider::groove:horizontal {{ height: 8px; background: {C['panel3']}; border-radius: 4px; }}
+QSlider::sub-page:horizontal {{ background: {C['acc']}; border-radius: 4px; }}
+QSlider::handle:horizontal {{ background: {C['fg']}; width: 20px; height: 20px; margin: -6px 0; border-radius: 10px; }}
 """
+
+# ---------------------------------------------------------------- íconos (Lucide, trazo de 2 px)
+I = {
+    "gauge": '<path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
+    "cam": '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>',
+    "vol": '<path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>',
+    "moon": '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+    "pin": '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+    "rew": '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>',
+    "dot": '<circle cx="12" cy="12" r="6"/>',
+    "img": '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21"/>',
+    "game": '<line x1="6" x2="10" y1="12" y2="12"/><line x1="8" x2="8" y1="10" y2="14"/><circle cx="15" cy="13" r="1"/><circle cx="18" cy="11" r="1"/><rect width="20" height="12" x="2" y="6" rx="4"/>',
+    "chat": '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+    "music": '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+    "mic": '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v1a7 7 0 0 1-14 0v-1"/><path d="M12 18v4"/>',
+    "micoff": '<path d="M2 2l20 20"/><path d="M18.89 13.23A7 7 0 0 0 19 12v-1"/><path d="M5 10v1a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><path d="M12 19v3"/>',
+    "folder": '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+    "gear": '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+}
+
+
+def pixmap(nombre, color, tam):
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" '
+           f'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{I[nombre]}</svg>')
+    px = QPixmap(QSize(tam, tam) * 2); px.fill(Qt.GlobalColor.transparent); px.setDevicePixelRatio(2)
+    p = QPainter(px); QSvgRenderer(QByteArray(svg.encode())).render(p, QRectF(0, 0, tam, tam)); p.end()
+    return px
+
+
+def icono(nombre, color, tam=22):
+    return QIcon(pixmap(nombre, color, tam))
+
+
+class Cuadro(QLabel):
+    """Ícono dentro de un cuadrado redondeado (logo, botones grandes, canales de audio)."""
+
+    def __init__(self, nombre, tam, radio, fondo, color, tam_icono):
+        super().__init__()
+        self.setFixedSize(tam, tam); self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.radio, self.tam_icono = radio, tam_icono
+        self.poner(nombre, fondo, color)
+
+    def poner(self, nombre, fondo, color):
+        self.setPixmap(pixmap(nombre, color, self.tam_icono))
+        self.setStyleSheet(f"background: {fondo}; border-radius: {self.radio}px;")
 
 
 # ---------------------------------------------------------------- datos del PC
@@ -99,7 +163,7 @@ class Medidor:
         return None
 
     def gpu(self):
-        """(uso %, temperatura) de la tarjeta gráfica principal (AMD, NVIDIA o Intel)."""
+        """(uso %, temperatura) de la tarjeta gráfica principal (AMD o NVIDIA)."""
         for f in Path("/sys/class/drm").glob("card*/device/gpu_busy_percent"):   # AMD
             try:
                 return int(leer(f)), self.temperatura({"amdgpu"})
@@ -117,7 +181,7 @@ class Medidor:
 
 
 # ---------------------------------------------------------------- audio (PipeWire)
-APPS_AUDIO = {  # fila: palabras que identifican la app en PipeWire
+APPS_AUDIO = {  # canal: palabras que identifican la app en PipeWire
     "Discord": ("discord", "webcord", "vesktop"),
     "Música": ("spotify", "rhythmbox", "elisa", "strawberry", "vlc"),
 }
@@ -146,6 +210,37 @@ def poner_volumen(idx, valor):
         subprocess.Popen(["pactl", "set-sink-input-volume", str(idx), f"{valor}%"])
 
 
+def microfono():
+    """(volumen 0-100, silenciado) del micrófono predeterminado."""
+    if PRUEBA:
+        return 70, True
+    try:
+        out = subprocess.run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"], capture_output=True, text=True, timeout=2).stdout
+        v = re.search(r"([\d.]+)", out)
+        return round(float(v.group(1)) * 100) if v else 100, "MUTED" in out
+    except (OSError, subprocess.SubprocessError):
+        return 100, False
+
+
+def nombre_del_juego():
+    """El nombre de la ventana activa antes de abrir la barra (KDE). Si no se sabe, nada."""
+    if PRUEBA:
+        return "Carreras Neón"
+    if shutil.which("kdotool"):
+        try:
+            return subprocess.run(["kdotool", "getactivewindow", "getwindowname"], capture_output=True,
+                                  text=True, timeout=2).stdout.strip()[:40]
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return ""
+
+
+def ultimas_capturas(n=3):
+    archivos = [f for d in (CARPETA_CLIPS, CARPETA_CAPTURAS) if d.is_dir() for f in d.iterdir()
+                if f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")]
+    return sorted(archivos, key=lambda f: f.stat().st_mtime, reverse=True)[:n]
+
+
 # ---------------------------------------------------------------- piezas de la interfaz
 class Grafico(QWidget):
     """Línea con la historia de los FPS."""
@@ -153,10 +248,10 @@ class Grafico(QWidget):
     def __init__(self):
         super().__init__()
         self.valores = []
-        self.setMinimumHeight(56)
+        self.setFixedHeight(56)
 
     def agregar(self, v):
-        self.valores = (self.valores + [v])[-60:]
+        self.valores = (self.valores + [v])[-49:]
         self.update()
 
     def paintEvent(self, _):
@@ -164,45 +259,116 @@ class Grafico(QWidget):
             return
         p = QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing)
         lo, hi = min(self.valores) - 5, max(self.valores) + 5
-        w, h = self.width(), self.height()
+        w, h = self.width(), self.height() - 4
         camino = QPainterPath()
         for i, v in enumerate(self.valores):
-            pt = QPointF(i * w / (len(self.valores) - 1), h - (v - lo) / (hi - lo) * h)
+            pt = QPointF(i * w / (len(self.valores) - 1), 2 + h - (v - lo) / (hi - lo) * h)
             camino.lineTo(pt) if i else camino.moveTo(pt)
-        p.setPen(QPen(QColor(C["acento"]), 2.2)); p.drawPath(camino)
+        pen = QPen(QColor(C["acc"]), 2.5); pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen); p.drawPath(camino)
+
+
+class Pista(QWidget):
+    """Barrita de 8 px que se llena (procesador, gráfica, memoria)."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedHeight(8); self.frac = 0.0; self.escala = 1.0   # escala: animación de entrada
+
+    def paintEvent(self, _):
+        p = QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing); p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(C["panel3"])); p.drawRoundedRect(QRectF(self.rect()), 4, 4)
+        w = self.width() * max(0.0, min(self.frac * self.escala, 1.0))
+        if w > 1:
+            p.setBrush(QColor(C["acc"])); p.drawRoundedRect(QRectF(0, 0, w, 8), 4, 4)
 
 
 class Fila(QWidget):
-    """Etiqueta + barrita + cifras (Procesador, Gráfica, Memoria)."""
+    """Procesador / Gráfica / Memoria: nombre (128) · barra · valor (78) · temperatura (58)."""
 
     def __init__(self, nombre):
         super().__init__()
-        l = QHBoxLayout(self); l.setContentsMargins(0, 6, 0, 6); l.setSpacing(14)
-        e = QLabel(nombre); e.setObjectName("etiqueta"); e.setFixedWidth(130); l.addWidget(e)
-        self.barra = QFrame(); self.barra.setFixedHeight(6); self.relleno = QFrame(self.barra)
-        self.barra.setStyleSheet(f"background: {C['linea']}; border-radius: 3px;")
-        self.relleno.setStyleSheet(f"background: {C['acento']}; border-radius: 3px;")
-        l.addWidget(self.barra, 1)
-        self.cifra = QLabel("—"); self.cifra.setObjectName("cifra"); self.cifra.setFixedWidth(150)
-        self.cifra.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter); l.addWidget(self.cifra)
-        self.frac = 0
+        l = QHBoxLayout(self); l.setContentsMargins(0, 12, 0, 12); l.setSpacing(14)
+        e = QLabel(nombre); e.setObjectName("etiqueta"); e.setFixedWidth(128); l.addWidget(e)
+        self.pista = Pista(); l.addWidget(self.pista, 1)
+        self.valor = QLabel("—"); self.valor.setObjectName("cifra"); self.valor.setFixedWidth(78)
+        self.temp = QLabel(""); self.temp.setObjectName("cifra2"); self.temp.setFixedWidth(58)
+        for x in (self.valor, self.temp):
+            x.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter); l.addWidget(x)
 
-    def poner(self, frac, texto):
-        self.frac = max(0, min(frac, 1)); self.cifra.setText(texto)
-        self.relleno.setGeometry(0, 0, int(self.barra.width() * self.frac), 6)
+    def poner(self, frac, valor, temp=None):
+        self.pista.frac = frac; self.pista.update()
+        self.valor.setText(valor); self.temp.setText(f"{temp:.0f}°" if temp else "")
 
-    def resizeEvent(self, e):
-        super().resizeEvent(e); self.relleno.setGeometry(0, 0, int(self.barra.width() * self.frac), 6)
+    def paintEvent(self, _):
+        p = QPainter(self); p.setPen(QColor(C["line"])); p.drawLine(0, 0, self.width(), 0)
+
+
+class BotonGrande(QPushButton):
+    """Últimos 30 s / Captura / Grabar: ícono en cuadro de 56 px, nombre y atajo."""
+
+    def __init__(self, ic, texto, atajo, principal=False):
+        super().__init__()
+        self.setCursor(Qt.CursorShape.PointingHandCursor); self.setMinimumHeight(150)
+        fondo = C["acc"] if principal else C["panel2"]
+        tinta = C["acc_ink"] if principal else C["fg"]
+        self.setStyleSheet(f"QPushButton {{ background: {fondo}; border: 0; border-radius: 22px; }}"
+                           f"QPushButton:hover {{ background: {'#cfc0ff' if principal else '#262337'}; }}")
+        v = QVBoxLayout(self); v.setContentsMargins(10, 18, 10, 18); v.setSpacing(8)
+        self.cuadro = Cuadro(ic, 56, 17, "rgba(26,21,48,36)" if principal else C["panel3"], tinta, 26)
+        v.addWidget(self.cuadro, 0, Qt.AlignmentFlag.AlignHCenter)
+        t = QLabel(texto); t.setStyleSheet(f"font-size: 17.5px; font-weight: 600; color: {tinta}; background: transparent;")
+        a = QLabel(atajo); a.setStyleSheet(f"font-family: {MONO}; font-size: 15px; font-weight: 500; background: transparent;"
+                                           f"color: {'rgba(26,21,48,173)' if principal else C['muted']};")
+        for x in (self.cuadro, t, a):
+            x.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        for x in (t, a):
+            x.setAlignment(Qt.AlignmentFlag.AlignHCenter); v.addWidget(x)
+
+
+class Miniatura(QLabel):
+    def __init__(self, archivo=None):
+        super().__init__()
+        self.setFixedSize(84, 48)
+        self.archivo = archivo
+
+    def paintEvent(self, _):
+        p = QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        camino = QPainterPath(); camino.addRoundedRect(QRectF(self.rect()), 10, 10); p.setClipPath(camino)
+        if self.archivo:
+            px = QPixmap(str(self.archivo)).scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                                                    Qt.TransformationMode.SmoothTransformation)
+            p.drawPixmap(0, 0, px)
+        else:   # ejemplo: cielo, suelo y el auto del juego
+            p.fillRect(0, 0, 84, 27, QColor("#4a3d6e")); p.fillRect(0, 27, 84, 21, QColor("#211b33"))
+            p.setBrush(QColor("#e48aa6")); p.setPen(Qt.PenStyle.NoPen); p.drawRoundedRect(QRectF(34, 35, 16, 7), 3, 3)
 
 
 def tarjeta(titulo):
-    f = QFrame(); f.setObjectName("tarjeta")
-    v = QVBoxLayout(f); v.setContentsMargins(26, 22, 26, 24); v.setSpacing(10)
-    t = QLabel(titulo); t.setObjectName("titulo"); v.addWidget(t)
+    f = QFrame(); f.setObjectName("tarjeta"); f.setFixedWidth(560)
+    v = QVBoxLayout(f); v.setContentsMargins(26, 26, 26, 26); v.setSpacing(0)
+    h = QHBoxLayout(); h.setSpacing(12)
+    t = QLabel(titulo); t.setObjectName("titulo"); h.addWidget(t, 1)
+    pin = QPushButton(); pin.setObjectName("pin"); pin.setCheckable(True); pin.setFixedSize(38, 38)
+    pin.setIconSize(QSize(19, 19)); pin.setToolTip("Fijar en pantalla")
+    pin.toggled.connect(lambda on, b=pin: b.setIcon(icono("pin", C["acc"] if on else C["muted"], 19)))
+    pin.setIcon(icono("pin", C["muted"], 19)); h.addWidget(pin)
+    v.addLayout(h); v.addSpacing(18)
+    f.pin = pin
     return f, v
 
 
+def pastilla():
+    f = QFrame(); f.setObjectName("pastilla"); f.setFixedHeight(62)
+    h = QHBoxLayout(f); h.setContentsMargins(8, 8, 8, 8); h.setSpacing(6)
+    return f, h
+
+
 # ---------------------------------------------------------------- la barra
+SALIDA = QEasingCurve.Type.OutCubic
+ENTRADA = QEasingCurve.Type.InCubic
+
+
 class Barra(QWidget):
     def __init__(self):
         super().__init__()
@@ -210,92 +376,205 @@ class Barra(QWidget):
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.medidor = Medidor()
-        raiz = QVBoxLayout(self); raiz.setContentsMargins(60, 40, 60, 30); raiz.setSpacing(28)
+        self.oscuro = 0.74
+        self.animaciones = []
+        self.cerrando = False
 
-        # barra de arriba
-        arriba = QHBoxLayout(); arriba.addStretch(1)
-        barra = QFrame(); barra.setObjectName("barra"); bl = QHBoxLayout(barra); bl.setContentsMargins(14, 10, 14, 10)
-        nombre = QLabel("Barra de juego"); nombre.setObjectName("titulo"); nombre.setStyleSheet("font-size: 18px;")
-        bl.addWidget(nombre); bl.addSpacing(18)
+        # ---- barra de arriba: tres pastillas
+        self.arriba = QWidget(self); fila = QHBoxLayout(self.arriba); fila.setContentsMargins(0, 0, 0, 0); fila.setSpacing(12)
+        marca, h = pastilla(); h.setContentsMargins(8, 8, 20, 8); h.setSpacing(12)
+        h.addWidget(Cuadro("game", 46, 14, C["acc"], C["acc_ink"], 24))
+        txt = QVBoxLayout(); txt.setSpacing(0)
+        b = QLabel("Barra de juego"); b.setObjectName("marca"); txt.addWidget(b)
+        juego = nombre_del_juego()
+        if juego:
+            s = QLabel(juego); s.setObjectName("juego"); txt.addWidget(s)
+        h.addLayout(txt); fila.addWidget(marca)
+
+        pest, h = pastilla()
         self.pestanas = {}
-        for clave in ("Rendimiento", "Capturas", "Audio"):
-            b = QPushButton(clave); b.setObjectName("pestana"); b.setCheckable(True); b.setChecked(True)
-            b.toggled.connect(lambda on, k=clave: self.tarjetas[k].setVisible(on))
-            self.pestanas[clave] = b; bl.addWidget(b)
-        self.molestar = QPushButton("No molestar"); self.molestar.setObjectName("pestana"); self.molestar.setCheckable(True)
-        bl.addWidget(self.molestar)
-        self.mic = QPushButton("Micrófono"); self.mic.setObjectName("pestana"); self.mic.setCheckable(True)
-        self.mic.setProperty("class", "mic"); self.mic.setObjectName("pestana")
-        self.mic.toggled.connect(self.silenciar_mic); bl.addWidget(self.mic)
-        self.reloj = QLabel(); self.reloj.setObjectName("cifra"); bl.addSpacing(10); bl.addWidget(self.reloj)
-        arriba.addWidget(barra); arriba.addStretch(1)
-        raiz.addLayout(arriba)
+        for clave, ic in (("Rendimiento", "gauge"), ("Capturas", "cam"), ("Audio", "vol")):
+            bt = self.boton_pestana(clave, ic, True)
+            bt.toggled.connect(lambda on, k=clave: self.tarjetas[k].setVisible(on))
+            self.pestanas[clave] = bt; h.addWidget(bt)
+        self.molestar = self.boton_pestana("No molestar", "moon", False); h.addWidget(self.molestar)
+        fila.addWidget(pest)
 
-        # tarjetas
-        fila = QHBoxLayout(); fila.setSpacing(28)
+        der, h = pastilla()
+        self.mic = QPushButton(" Micrófono"); self.mic.setObjectName("pestana"); self.mic.setCheckable(True)
+        self.mic.setIconSize(QSize(22, 22)); self.mic.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mic.toggled.connect(self.silenciar_mic); h.addWidget(self.mic)
+        self.reloj = QLabel(); self.reloj.setObjectName("hora"); h.addWidget(self.reloj)
+        ajustes = QPushButton(); ajustes.setObjectName("icb"); ajustes.setFixedSize(46, 46)
+        ajustes.setIcon(icono("gear", C["fg2"], 23)); ajustes.setIconSize(QSize(23, 23)); ajustes.setToolTip("Ajustes")
+        h.addWidget(ajustes)
+        fila.addWidget(der)
+        self.pastillas = [marca, pest, der]
+
+        # ---- tarjetas
         self.tarjetas = {}
-        # Rendimiento
-        t, v = tarjeta("Rendimiento")
-        fl = QHBoxLayout(); self.fps = QLabel("—"); self.fps.setObjectName("fps"); fl.addWidget(self.fps)
+        t, v = tarjeta("Rendimiento"); t.pin.setChecked(True)
+        fl = QHBoxLayout(); fl.setSpacing(10)
+        self.fps = QLabel("—"); self.fps.setObjectName("fps"); fl.addWidget(self.fps, 0, Qt.AlignmentFlag.AlignBottom)
         u = QLabel("FPS"); u.setObjectName("fpsu"); fl.addWidget(u, 0, Qt.AlignmentFlag.AlignBottom); fl.addStretch(1)
-        v.addLayout(fl)
-        self.grafico = Grafico(); v.addWidget(self.grafico)
+        v.addLayout(fl); v.addSpacing(14)
+        self.grafico = Grafico(); v.addWidget(self.grafico); v.addSpacing(16)
         self.f_cpu, self.f_gpu, self.f_ram = Fila("Procesador"), Fila("Gráfica"), Fila("Memoria")
         for f in (self.f_cpu, self.f_gpu, self.f_ram):
             v.addWidget(f)
-        v.addStretch(1)
-        self.tarjetas["Rendimiento"] = t; fila.addWidget(t, 1)
-        # Capturas
+        self.tarjetas["Rendimiento"] = t
+
         t, v = tarjeta("Capturas")
         g = QHBoxLayout(); g.setSpacing(12)
-        for texto, atajo in (("Últimos 30 s", "Super Alt G"), ("Captura", "Super Alt S"), ("Grabar", "Super Alt R")):
-            b = QPushButton(f"{texto}\n{atajo}"); b.setObjectName("accion"); b.setMinimumHeight(120)
-            b.clicked.connect(lambda _=False, k=texto: self.capturar(k)); g.addWidget(b)
-        v.addLayout(g)
-        self.aviso = QLabel("● Guardando los últimos 30 s en segundo plano"); self.aviso.setObjectName("cifra")
-        v.addWidget(self.aviso); v.addStretch(1)
-        self.tarjetas["Capturas"] = t; fila.addWidget(t, 1)
-        # Audio
+        for i, (ic, texto, atajo) in enumerate((("rew", "Últimos 30 s", "Super Alt G"), ("img", "Captura", "Super Alt S"),
+                                                ("dot", "Grabar", "Super Alt R"))):
+            bt = BotonGrande(ic, texto, atajo, principal=(i == 0))
+            bt.clicked.connect(lambda _=False, k=texto: self.capturar(k)); g.addWidget(bt)
+        v.addLayout(g); v.addSpacing(16)
+        r = QHBoxLayout(); r.setSpacing(10)
+        self.punto = QLabel(); self.punto.setFixedSize(10, 10)
+        self.punto.setStyleSheet(f"background: {C['cele']}; border-radius: 5px;")
+        r.addWidget(self.punto); g2 = QLabel("Guardando los últimos 30 s en segundo plano"); g2.setObjectName("grabando")
+        r.addWidget(g2, 1); v.addLayout(r); v.addSpacing(16)
+        sep = QFrame(); sep.setFixedHeight(1); sep.setStyleSheet(f"background: {C['line']};"); v.addWidget(sep); v.addSpacing(16)
+        rec = QHBoxLayout(); rec.setSpacing(10)
+        archivos = ultimas_capturas() or ([None] * 3 if PRUEBA else [])
+        for a in archivos:
+            rec.addWidget(Miniatura(a))
+        rec.addStretch(1)
+        carpeta = QPushButton(" Abrir carpeta"); carpeta.setObjectName("carpeta"); carpeta.setIcon(icono("folder", C["acc"], 21))
+        carpeta.setIconSize(QSize(21, 21)); carpeta.setCursor(Qt.CursorShape.PointingHandCursor)
+        carpeta.clicked.connect(self.abrir_carpeta); rec.addWidget(carpeta)
+        v.addLayout(rec)
+        self.tarjetas["Capturas"] = t
+
         t, v = tarjeta("Audio")
-        self.sliders = {}
-        for nombre in ("Juego", "Discord", "Música"):
-            h = QHBoxLayout(); e = QLabel(nombre); e.setObjectName("etiqueta"); e.setFixedWidth(110); h.addWidget(e)
+        self.canales = {}
+        for i, (nombre, ic) in enumerate((("Juego", "game"), ("Discord", "chat"), ("Música", "music"), ("Micrófono", "mic"))):
+            h = QHBoxLayout(); h.setSpacing(14)
+            cuadro = Cuadro(ic, 46, 14, C["panel3"], C["fg2"], 22); h.addWidget(cuadro)
+            e = QLabel(nombre); e.setObjectName("canal"); e.setFixedWidth(108); h.addWidget(e)
             s = QSlider(Qt.Orientation.Horizontal); s.setRange(0, 100); h.addWidget(s, 1)
-            n = QLabel("—"); n.setObjectName("cifra"); n.setFixedWidth(46); h.addWidget(n)
-            s.valueChanged.connect(lambda val, k=nombre, n=n: (n.setText(str(val)), self.volumen(k, val)))
-            self.sliders[nombre] = (s, None); v.addLayout(h)
-        v.addStretch(1)
-        self.tarjetas["Audio"] = t; fila.addWidget(t, 1)
-        raiz.addLayout(fila)
-        raiz.addStretch(1)
-        ayuda = QLabel("Esc  o  Super G  para cerrar"); ayuda.setObjectName("ayuda")
-        raiz.addWidget(ayuda, 0, Qt.AlignmentFlag.AlignHCenter)
+            n = QLabel("—"); n.setObjectName("cifra2"); n.setFixedWidth(44)
+            n.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter); h.addWidget(n)
+            s.valueChanged.connect(lambda val, k=nombre: self.volumen(k, val))
+            self.canales[nombre] = {"slider": s, "num": n, "cuadro": cuadro, "id": None}
+            if i:
+                v.addSpacing(16)
+            v.addLayout(h)
+        self.tarjetas["Audio"] = t
+        for t in self.tarjetas.values():
+            t.setParent(self)
+
+        # ---- ayuda abajo
+        self.ayuda = QLabel(self); self.ayuda.setObjectName("ayuda"); self.ayuda.setTextFormat(Qt.TextFormat.RichText)
+        chip = f"<span style='background:{C['panel2']}; color:{C['fg']};'>&nbsp;{{}}&nbsp;</span>"
+        self.ayuda.setText(f"{chip.format('Esc')}&nbsp; o &nbsp;{chip.format('Super G')}&nbsp; para cerrar")
 
         self.actualizar_audio()
-        self.timer = QTimer(self); self.timer.timeout.connect(self.actualizar); self.timer.start(1000)
+        self.timer = QTimer(self); self.timer.timeout.connect(self.actualizar); self.timer.start(600)
         self.actualizar()
 
-    # -------- fondo oscurecido (74 % de negro, como en el diseño)
+    def boton_pestana(self, texto, ic, on):
+        b = QPushButton(" " + texto); b.setObjectName("pestana"); b.setCheckable(True); b.setChecked(on)
+        b.setIconSize(QSize(22, 22)); b.setCursor(Qt.CursorShape.PointingHandCursor)
+        pintar = lambda s, b=b, ic=ic: b.setIcon(icono(ic, C["acc_ink"] if s else C["muted"], 22))
+        b.toggled.connect(pintar); pintar(on)
+        return b
+
+    # -------- posiciones (diseño hecho para 1920 × 1080)
+    def colocar(self):
+        self.arriba.adjustSize()
+        self.arriba.move((self.width() - self.arriba.width()) // 2, 26)
+        x = (self.width() - (3 * 560 + 2 * 20)) // 2
+        for i, t in enumerate(self.tarjetas.values()):
+            t.adjustSize(); t.base = QPoint(x + i * 580, 138); t.move(t.base)
+        self.ayuda.adjustSize()
+        self.ayuda.move((self.width() - self.ayuda.width()) // 2, self.height() - 26 - self.ayuda.height())
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.colocar()
+
+    # -------- fondo oscurecido (74 % de negro)
     def paintEvent(self, _):
         p = QPainter(self)
-        if os.environ.get("BARRA_FONDO"):  # solo para fotos de prueba: una imagen "del juego" detrás
-            from PyQt6.QtGui import QPixmap
+        if os.environ.get("BARRA_FONDO"):  # solo para fotos de prueba: una imagen «del juego» detrás
             p.drawPixmap(self.rect(), QPixmap(os.environ["BARRA_FONDO"]))
-        p.fillRect(self.rect(), QColor(5, 4, 12, int(255 * .74)))
+        p.fillRect(self.rect(), QColor(7, 6, 12, int(255 * self.oscuro)))
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key.Key_Escape:
-            self.close()
+            self.cerrar()
+        elif e.key() == Qt.Key.Key_M and e.modifiers() & Qt.KeyboardModifier.AltModifier:
+            self.mic.toggle()
+
+    # -------- animaciones (tiempos de la ficha v3)
+    def animar(self, objeto, prop, desde, hasta, ms, retraso=0, curva=SALIDA, al_cambiar=None):
+        a = QPropertyAnimation(objeto, prop) if prop else QVariantAnimation()
+        a.setStartValue(desde); a.setEndValue(hasta); a.setDuration(ms); a.setEasingCurve(curva)
+        if al_cambiar:
+            a.valueChanged.connect(al_cambiar)
+        self.animaciones.append(a)
+        if retraso:
+            QTimer.singleShot(retraso, a.start)
+        else:
+            a.start()
+        return a
+
+    def abrir(self):
+        self.colocar()
+        self.oscuro = 0.0
+        self.animar(None, None, 0.0, 0.74, 400, al_cambiar=lambda v: (setattr(self, "oscuro", v), self.update()))
+        # barra de arriba: baja 30 px con rebote; las pastillas aparecen una tras otra
+        y = self.arriba.y()
+        self.arriba.move(self.arriba.x(), y - 30)
+        self.animar(self.arriba, b"pos", QPoint(self.arriba.x(), y - 30), QPoint(self.arriba.x(), y), 500, 50,
+                    QEasingCurve.Type.OutBack)
+        for i, p in enumerate(self.pastillas):
+            ef = QGraphicsOpacityEffect(p); ef.setOpacity(0); p.setGraphicsEffect(ef)
+            self.animar(ef, b"opacity", 0.0, 1.0, 300, 50 + 60 * i)
+        # tarjetas: suben 36 px y aparecen en cascada (300 ms + 120 ms entre cada una)
+        for i, t in enumerate(self.tarjetas.values()):
+            ef = QGraphicsOpacityEffect(t); ef.setOpacity(0); t.setGraphicsEffect(ef)
+            t.move(t.base + QPoint(0, 36))
+            a = self.animar(ef, b"opacity", 0.0, 1.0, 550, 300 + 120 * i)
+            a.finished.connect(lambda t=t: t.setGraphicsEffect(None))   # sin efecto encima: el punto puede respirar
+            self.animar(t, b"pos", t.base + QPoint(0, 36), t.base, 550, 300 + 120 * i)
+        # barras de CPU, GPU y memoria: crecen desde 0 con rebote (600 ms + 80 ms entre cada una)
+        for i, f in enumerate((self.f_cpu, self.f_gpu, self.f_ram)):
+            f.pista.escala = 0.0
+            self.animar(None, None, 0.0, 1.0, 900, 600 + 80 * i, QEasingCurve.Type.OutBack,
+                        lambda v, pista=f.pista: (setattr(pista, "escala", v), pista.update()))
+        # punto «grabando»: respira (opacidad 45 % ↔ 100 %, ciclo 1,3 s)
+        a = QVariantAnimation(self); a.setDuration(1300); a.setLoopCount(-1)
+        a.setKeyValueAt(0, 0.45); a.setKeyValueAt(0.5, 1.0); a.setKeyValueAt(1, 0.45)
+        a.valueChanged.connect(lambda v: self.punto.setStyleSheet(
+            f"background: rgba(166,220,255,{int(255 * v)}); border-radius: 5px;"))
+        a.start(); self.animaciones.append(a)
+
+    def cerrar(self):
+        if self.cerrando:
+            return
+        self.cerrando = True
+        for i, t in enumerate(reversed(list(self.tarjetas.values()))):
+            ef = QGraphicsOpacityEffect(t); t.setGraphicsEffect(ef)
+            self.animar(ef, b"opacity", 1.0, 0.0, 350, 70 * i, ENTRADA)
+            self.animar(t, b"pos", t.pos(), t.pos() + QPoint(0, 40), 350, 70 * i, ENTRADA)
+        self.animar(None, None, self.oscuro, 0.0, 400, 150, ENTRADA,
+                    lambda v: (setattr(self, "oscuro", v), self.update()))
+        QTimer.singleShot(560, self.close)
 
     # -------- datos
     def actualizar(self):
         self.reloj.setText(time.strftime("%H:%M"))
-        cpu = self.medidor.cpu() if not PRUEBA else 38
-        t_cpu = self.medidor.temperatura({"k10temp", "coretemp", "zenpower"}) if not PRUEBA else 62
-        self.f_cpu.poner(cpu / 100, f"{cpu} %" + (f" · {t_cpu:.0f}°" if t_cpu else ""))
-        gu, gt = self.medidor.gpu() if not PRUEBA else (71, 68)
-        self.f_gpu.poner((gu or 0) / 100, (f"{gu} %" if gu is not None else "—") + (f" · {gt:.0f}°" if gt else ""))
-        usada, total = self.medidor.memoria() if not PRUEBA else (9.2, 16)
+        if PRUEBA:
+            cpu, t_cpu, (gu, gt), (usada, total) = 38, 62, (71, 68), (9.2, 16)
+        else:
+            cpu, t_cpu = self.medidor.cpu(), self.medidor.temperatura({"k10temp", "coretemp", "zenpower"})
+            (gu, gt), (usada, total) = self.medidor.gpu(), self.medidor.memoria()
+        self.f_cpu.poner(cpu / 100, f"{cpu} %", t_cpu)
+        self.f_gpu.poner((gu or 0) / 100, f"{gu} %" if gu is not None else "—", gt)
         self.f_ram.poner(usada / total, f"{usada:.1f} GB".replace(".", ","))
         fps = self.leer_fps()
         self.fps.setText(str(fps) if fps else "—")
@@ -305,34 +584,68 @@ class Barra(QWidget):
     def leer_fps(self):
         """Por ahora: datos de prueba. Siguiente paso: leer los FPS que mide MangoHud."""
         if PRUEBA:
-            import random
-            return 140 + random.randint(-6, 6)
+            i = len(self.grafico.valores)
+            return 140 + random.randint(-4, 4) + (-16 if 30 < i < 34 else 0)
         return None
 
     def actualizar_audio(self):
         apps = apps_sonando()
-        for nombre, (s, _) in self.sliders.items():
+        todas = [k for ks in APPS_AUDIO.values() for k in ks]
+        for nombre, c in self.canales.items():
+            s = c["slider"]
+            if nombre == "Micrófono":
+                vol, mudo = microfono()
+                s.blockSignals(True); s.setValue(vol); s.blockSignals(False)
+                self.mic.blockSignals(True); self.mic.setChecked(mudo); self.mic.blockSignals(False)
+                self.pintar_mic(mudo)
+                continue
             claves = APPS_AUDIO.get(nombre)
             if claves:
                 app = next((a for a in apps if any(k in a[1].lower() for k in claves)), None)
             else:  # «Juego»: lo que suena que no es Discord ni música
-                todas = [k for ks in APPS_AUDIO.values() for k in ks]
                 app = next((a for a in apps if not any(k in a[1].lower() for k in todas)), None)
-            self.sliders[nombre] = (s, app[0] if app else None)
+            c["id"] = app[0] if app else None
             s.blockSignals(True); s.setValue(app[2] if app else 0); s.setEnabled(app is not None); s.blockSignals(False)
-            s.valueChanged.emit(s.value())
+            c["num"].setText(str(s.value()) if app else "—")
 
     def volumen(self, nombre, valor):
-        poner_volumen(self.sliders[nombre][1], valor)
+        c = self.canales[nombre]
+        if nombre == "Micrófono":
+            if not PRUEBA:
+                subprocess.Popen(["wpctl", "set-volume", "@DEFAULT_AUDIO_SOURCE@", f"{valor / 100:.2f}"])
+            if not self.mic.isChecked():
+                c["num"].setText(str(valor))
+            return
+        c["num"].setText(str(valor))
+        poner_volumen(c["id"], valor)
+
+    def pintar_mic(self, mudo):
+        self.mic.setProperty("silencio", mudo)
+        self.mic.style().unpolish(self.mic); self.mic.style().polish(self.mic)
+        self.mic.setIcon(icono("micoff" if mudo else "mic", C["rosa"] if mudo else C["muted"], 22))
+        c = self.canales["Micrófono"]
+        c["cuadro"].poner("micoff" if mudo else "mic", C["rosa_soft"] if mudo else C["panel3"], C["rosa"] if mudo else C["fg2"])
+        c["slider"].setStyleSheet("QSlider::sub-page:horizontal { background: #4a4560; }"
+                                  "QSlider::handle:horizontal { background: #6a6580; }" if mudo else "")
+        c["num"].setStyleSheet(f"color: {C['rosa']};" if mudo else "")
+        c["num"].setText("0" if mudo else str(c["slider"].value()))
 
     def silenciar_mic(self, on):
         if not PRUEBA:
             subprocess.Popen(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1" if on else "0"])
+        self.pintar_mic(on)
 
     def capturar(self, que):
-        """Siguiente paso: gpu-screen-recorder (últimos 30 s y grabar) y la captura de pantalla."""
+        """Siguiente paso: gpu-screen-recorder (últimos 30 s y grabar)."""
         if que == "Captura" and not PRUEBA and shutil.which("spectacle"):
-            self.hide(); QTimer.singleShot(300, lambda: (subprocess.Popen(["spectacle", "-b", "-n", "-f"]), self.show()))
+            CARPETA_CAPTURAS.mkdir(parents=True, exist_ok=True)
+            destino = CARPETA_CAPTURAS / time.strftime("Captura %Y-%m-%d %H-%M-%S.png")
+            self.hide()
+            QTimer.singleShot(300, lambda: (subprocess.run(["spectacle", "-b", "-n", "-f", "-o", str(destino)]), self.show()))
+
+    def abrir_carpeta(self):
+        CARPETA_CLIPS.mkdir(parents=True, exist_ok=True)
+        subprocess.Popen(["xdg-open", str(CARPETA_CLIPS)])
 
 
 def main():
@@ -342,11 +655,14 @@ def main():
     w = Barra()
     if os.environ.get("BARRA_FOTO"):
         w.resize(1920, 1080); w.show()
-        for _ in range(60):
+        for _ in range(49):
             w.actualizar()
-        QTimer.singleShot(800, lambda: (w.grab().save(os.environ["BARRA_FOTO"]), app.quit()))
+        QTimer.singleShot(50, w.abrir)
+        QTimer.singleShot(int(os.environ.get("BARRA_ESPERA", "2500")),
+                          lambda: (w.grab().save(os.environ["BARRA_FOTO"]), app.quit()))
     else:
         w.showFullScreen()
+        QTimer.singleShot(0, w.abrir)
     return app.exec()
 
 
