@@ -1,0 +1,13 @@
+[Unit]
+Description=Guardar los últimos 30 s para la barra de juego
+
+[Service]
+# En gpu-screen-recorder 6.1.7, screen selecciona el primer monitor sin el selector del portal.
+ExecStartPre=/usr/bin/mkdir -p %h/Videos/Clips
+ExecStart=/usr/bin/gpu-screen-recorder -w screen -f 60 -r 30 -c mp4 -a default_output -o %h/Videos/Clips
+KillSignal=SIGINT
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target
