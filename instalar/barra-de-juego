@@ -1,0 +1,3 @@
+#!/bin/sh
+ruta="$HOME/.local/share/barra-de-juego/barra.py"
+exec python3 "$ruta" "$@"
