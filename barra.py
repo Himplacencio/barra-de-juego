@@ -1093,7 +1093,7 @@ def biblioteca_capa():
     modo = os.environ.get("BARRA_LAYER_SHELL")
     escritorio = ":".join(os.environ.get(k, "") for k in ("XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP")).lower()
     automatico = os.environ.get("WAYLAND_DISPLAY") and any(
-        nombre in escritorio for nombre in ("wayfire", "sway", "hyprland", "river", "labwc"))
+        nombre in escritorio for nombre in ("wayfire", "sway", "hyprland", "river", "labwc", "kde"))
     if modo == "0" or not (modo == "1" or automatico):
         return None
     try:
@@ -1190,6 +1190,15 @@ def main():
     elif os.environ.get("QT_WAYLAND_SHELL_INTEGRATION") == "layer-shell" and not foto:
         os.environ.pop("QT_WAYLAND_SHELL_INTEGRATION")
     app = QApplication(sys.argv)
+    # El diseño está hecho para 1920 × 1080: en pantallas más chicas se achica todo para que quepa.
+    # (Qt lee la escala al iniciar, así que se vuelve a arrancar una vez con la escala puesta.)
+    if not foto and not os.environ.get("BARRA_ESCALA_LISTA") and app.primaryScreen():
+        tam = app.primaryScreen().size()
+        escala = min(1.0, tam.width() / 1820, tam.height() / 1000)
+        if escala < 0.97:
+            os.environ["QT_SCALE_FACTOR"] = f"{escala:.3f}"
+            os.environ["BARRA_ESCALA_LISTA"] = "1"
+            os.execv(sys.executable, [sys.executable, *sys.argv])
     app.setApplicationName("Barra de juego")
     app.setQuitOnLastWindowClosed(False)
     app.setStyleSheet(ESTILO)
