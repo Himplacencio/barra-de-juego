@@ -303,32 +303,84 @@ class Medidor(QObject):
 
 # ---------------------------------------------------------------- audio (PipeWire)
 APPS_AUDIO = {  # canal: palabras que identifican la app en PipeWire
-    "Discord": ("discord", "webcord", "vesktop"),
+    "Discord": ("discord", "discordcanary", "discordptb", "webcord", "vesktop", "legcord", "armcord", "equibop"),
     "Música": ("spotify", "rhythmbox", "elisa", "strawberry", "vlc"),
 }
+NAVEGADORES = {"firefox", "firefox-bin", "cenit", "chrome", "google-chrome", "chromium", "brave", "vivaldi-bin", "opera", "librewolf",
+               "zen-bin", "msedge"}   # van con «Música»: es donde se escucha YouTube
+# Programas que suenan pero nunca son el juego: sonidos del sistema, voces, el propio Steam y apps hechas con Electron
+NO_JUEGO = {"plasmashell", "kwin_wayland", "kded", "speech-dispatcher", "pw-play", "pw-cat", "paplay", "aplay", "canberra-gtk-play",
+            "steam", "steamwebhelper", "electron", "gpu-screen-recorder"}
+
+
+def orden_de(pid):
+    """Con qué orden se abrió el programa (lista vacía si no se puede saber)."""
+    try:
+        with open(f"/proc/{int(pid)}/cmdline", "rb") as f:
+            return [a for a in f.read().decode(errors="replace").split("\0") if a]
+    except (OSError, TypeError, ValueError):
+        return []
+
+
+def canal_de(nombre, programa, orden=(), rol=""):
+    """«Discord», «Música», «Juego» o None (algo que no va en ningún canal).
+    No basta el nombre: en las llamadas Discord se anuncia como «WEBRTC VoiceEngine» o «Chromium», igual que otras apps."""
+    casa = os.path.expanduser("~")
+    pistas = [nombre, programa] + [a.split("=", 1)[-1].replace(casa, "", 1) for a in orden
+                                   if a.endswith(".asar") or a.startswith("--user-data-dir=")]
+    texto = " ".join(pistas).lower()
+    for canal, claves in APPS_AUDIO.items():
+        if any(re.search(rf"(?<![a-z]){re.escape(k)}(?![a-z])", texto) for k in claves):
+            return canal
+    base = re.sub(r"[\d.]+$", "", os.path.basename(programa).lower())
+    if base in NAVEGADORES:
+        return "Música"
+    if base in NO_JUEGO or "webrtc" in nombre.lower() or rol.lower() in ("event", "notification", "a11y"):
+        return None
+    return "Juego"
+
+
+def parece_juego(orden, pid):
+    """Se abrió desde Steam o es un programa de Windows (Proton o Wine)."""
+    if any(a.lower().endswith(".exe") for a in orden[:3]):
+        return True
+    try:
+        with open(f"/proc/{int(pid)}/environ", "rb") as f:
+            return b"SteamAppId=" in f.read()
+    except (OSError, TypeError, ValueError):
+        return False
 
 
 def apps_sonando():
-    """Lista de (id, nombre, volumen 0-100) de lo que suena ahora."""
+    """Por canal, lo que suena ahora: {"Discord": [(id, volumen 0-100), …], …}. Una app puede tener varios sonidos a la vez."""
     if PRUEBA:
-        return [(1, "carreras-neon", 80), (2, "Discord", 55), (3, "Spotify", 30)]
+        return {"Juego": [(1, 80)], "Discord": [(2, 55)], "Música": [(3, 30)]}
     try:
         datos = json.loads(subprocess.run(["pactl", "-f", "json", "list", "sink-inputs"],
                                           capture_output=True, text=True, timeout=3).stdout or "[]")
     except (OSError, ValueError, subprocess.SubprocessError):
-        return []
-    out = []
-    for e in datos:
+        return {}
+    canales, juegos = {}, []
+    for e in sorted(datos, key=lambda e: bool(e.get("corked"))):   # primero lo que de verdad está sonando
         p = e.get("properties", {})
-        nombre = p.get("application.name") or p.get("application.process.binary") or "?"
+        pid = p.get("application.process.id"); orden = orden_de(pid)
+        canal = canal_de(p.get("application.name") or "", p.get("application.process.binary") or "", orden, p.get("media.role") or "")
         vol = next(iter(e.get("volume", {}).values()), {}).get("value_percent", "100%")
-        out.append((e.get("index"), nombre, int(str(vol).rstrip("%") or 100)))
-    return out
+        dato = (e.get("index"), int(str(vol).rstrip("%") or 100))
+        if canal == "Juego":
+            juegos.append((not parece_juego(orden, pid), pid or p.get("application.name"), dato))
+        elif canal:
+            canales.setdefault(canal, []).append(dato)
+    if juegos:   # si suenan varios programas, el que parece un juego; de él, todos sus sonidos
+        elegido = min(juegos, key=lambda j: j[0])[1]
+        canales["Juego"] = [d for _, quien, d in juegos if quien == elegido]
+    return canales
 
 
-def poner_volumen(idx, valor):
-    if not PRUEBA and idx is not None:
-        correr(["pactl", "set-sink-input-volume", str(idx), f"{valor}%"])
+def poner_volumen(ids, valor):
+    if not PRUEBA:
+        for idx in ids:
+            correr(["pactl", "set-sink-input-volume", str(idx), f"{valor}%"])
 
 
 def microfono():
@@ -733,7 +785,7 @@ class Barra(QWidget):
             espera = QTimer(self); espera.setSingleShot(True); espera.setInterval(80)   # no lanzar un proceso por cada píxel
             espera.timeout.connect(lambda k=nombre: self.aplicar_volumen(k))
             s.valueChanged.connect(lambda val, k=nombre: self.volumen(k, val))
-            self.canales[nombre] = {"slider": s, "num": n, "cuadro": cuadro, "id": None, "espera": espera}
+            self.canales[nombre] = {"slider": s, "num": n, "cuadro": cuadro, "ids": [], "espera": espera}
             if i:
                 v.addSpacing(16)
             v.addLayout(h)
@@ -937,20 +989,15 @@ class Barra(QWidget):
 
     def actualizar_audio(self):
         apps = apps_sonando()
-        todas = [k for ks in APPS_AUDIO.values() for k in ks]
         for nombre, c in self.canales.items():
             s = c["slider"]
             if nombre == "Micrófono":
                 self.actualizar_mic(*microfono())
                 continue
-            claves = APPS_AUDIO.get(nombre)
-            if claves:
-                app = next((a for a in apps if any(k in a[1].lower() for k in claves)), None)
-            else:  # «Juego»: lo que suena que no es Discord ni música
-                app = next((a for a in apps if not any(k in a[1].lower() for k in todas)), None)
-            c["id"] = app[0] if app else None
-            s.blockSignals(True); s.setValue(app[2] if app else 0); s.setEnabled(app is not None); s.blockSignals(False)
-            c["num"].setText(str(s.value()) if app else "—")
+            suena = apps.get(nombre, [])
+            c["ids"] = [idx for idx, _ in suena]
+            s.blockSignals(True); s.setValue(suena[0][1] if suena else 0); s.setEnabled(bool(suena)); s.blockSignals(False)
+            c["num"].setText(str(s.value()) if suena else "—")
 
     def volumen(self, nombre, valor):
         """El número cambia al instante; el volumen real se aplica 80 ms después de dejar de mover."""
@@ -965,7 +1012,7 @@ class Barra(QWidget):
         if nombre == "Micrófono":
             correr(["wpctl", "set-volume", MIC, f"{valor / 100:.2f}"])
         else:
-            poner_volumen(c["id"], valor)
+            poner_volumen(c["ids"], valor)
 
     def pintar_mic(self, mudo):
         self.mic.setProperty("silencio", mudo)
